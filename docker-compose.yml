@@ -1,0 +1,70 @@
+# docker-compose.yml — стек «приложение + PostgreSQL».
+# Поле version не указываем: в Compose v2 оно устарело и игнорируется.
+
+services:
+  app:
+    build:
+      # Контекст — корень репозитория, чтобы Dockerfile мог скопировать и backend, и frontend
+      context: .
+      dockerfile: backend/Dockerfile
+    # Конкретная версия вместо latest: всегда понятно, что именно развёрнуто
+    image: app-backend:1.0.0
+    container_name: app
+    ports:
+      # Наружу публикуется только порт приложения
+      - "${APP_PORT:-8080}:8080"
+    environment:
+      HTTP_PORT: "8080"
+      STATIC_DIR: /app/static
+      # Имя сервиса db резолвится встроенным DNS Docker внутри сети backend_net
+      DB_HOST: db
+      DB_PORT: "5432"
+      # Секреты подставляются из .env (файл не хранится в git)
+      DB_USER: ${DB_USER:-app}
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env}
+      DB_NAME: ${DB_NAME:-appdb}
+    depends_on:
+      db:
+        # Обычный depends_on гарантирует только порядок старта;
+        # service_healthy ждёт, пока pg_isready не подтвердит готовность БД
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - frontend_net   # сеть для публикации порта наружу
+      - backend_net    # внутренняя сеть для доступа к БД
+
+  db:
+    # Фиксированная мажорная версия, alpine — меньше размер
+    image: postgres:16-alpine
+    container_name: app-db
+    environment:
+      POSTGRES_USER: ${DB_USER:-app}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env}
+      POSTGRES_DB: ${DB_NAME:-appdb}
+    # ports не указываем намеренно: БД доступна только из backend_net
+    healthcheck:
+      # $$ — экранирование, чтобы переменные раскрылись внутри контейнера, а не в Compose
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    volumes:
+      # Именованный том: данные переживают docker compose down
+      - db_data:/var/lib/postgresql/data
+      # Bind mount read-only: SQL-скрипты первичной инициализации
+      - ./init:/docker-entrypoint-initdb.d:ro
+    restart: unless-stopped
+    networks:
+      - backend_net
+
+volumes:
+  db_data:
+
+networks:
+  frontend_net:
+    driver: bridge
+  backend_net:
+    driver: bridge
+    # internal: у сети нет выхода наружу — БД изолирована от внешнего мира
+    internal: true
